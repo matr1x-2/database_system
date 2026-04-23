@@ -26,6 +26,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -122,7 +123,7 @@ public class ApiServer {
                 "GET/POST/PUT/DELETE /book",
                 "POST /book/stock",
                 "GET/POST/PUT/DELETE /card",
-                "GET/POST /borrow",
+            "GET /borrow (cardID optional), POST /borrow",
                 "PUT/POST /borrow/return",
                 "POST /reset"
         });
@@ -422,7 +423,7 @@ public class ApiServer {
         sendJson(exchange, 200, successMessage("Card removed"));
     }
 
-    private static void handleBorrow(RequestContext ctx, HttpExchange exchange) throws IOException {
+    private static void handleBorrow(RequestContext ctx, HttpExchange exchange) throws Exception {
         String method = exchange.getRequestMethod();
         if ("GET".equalsIgnoreCase(method)) {
             handleGetBorrowHistory(ctx, exchange);
@@ -435,11 +436,13 @@ public class ApiServer {
         sendMethodNotAllowed(exchange);
     }
 
-    private static void handleGetBorrowHistory(RequestContext ctx, HttpExchange exchange) throws IOException {
+    private static void handleGetBorrowHistory(RequestContext ctx, HttpExchange exchange) throws Exception {
         Map<String, String> query = parseQuery(exchange.getRequestURI().getRawQuery());
         Integer cardId = firstPresentInt(query, "cardID", "cardId", "id");
+
         if (cardId == null) {
-            throw new IllegalArgumentException("card id is required");
+            sendJson(exchange, 200, queryAllBorrowHistory(ctx.connector.getConn()));
+            return;
         }
 
         ApiResult result = ctx.library.showBorrowHistory(cardId);
@@ -465,6 +468,38 @@ public class ApiServer {
             response.add(row);
         }
         sendJson(exchange, 200, response);
+    }
+
+    private static List<Map<String, Object>> queryAllBorrowHistory(Connection conn) throws Exception {
+        String sql = "select b.`card_id`, b.`book_id`, k.`category`, k.`title`, k.`author`, b.`borrow_time`, b.`return_time` " +
+                "from `borrow` b left join `book` k on b.`book_id` = k.`book_id` " +
+                "order by b.`borrow_time` desc, b.`book_id` asc";
+
+        try (PreparedStatement stmt = conn.prepareStatement(sql);
+             ResultSet rs = stmt.executeQuery()) {
+            List<Map<String, Object>> response = new ArrayList<>();
+            while (rs.next()) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                long borrowTimestamp = rs.getLong("borrow_time");
+                long returnTimestamp = rs.getLong("return_time");
+                row.put("cardID", rs.getInt("card_id"));
+                row.put("bookID", rs.getInt("book_id"));
+                row.put("category", rs.getString("category"));
+                row.put("title", rs.getString("title"));
+                row.put("author", rs.getString("author"));
+                row.put("borrowTimestamp", borrowTimestamp);
+                row.put("returnTimestamp", returnTimestamp);
+                row.put("borrowTime", formatTimestamp(borrowTimestamp));
+                row.put("returnTime", formatTimestamp(returnTimestamp));
+                row.put("returned", returnTimestamp > 0);
+                response.add(row);
+            }
+            commit(conn);
+            return response;
+        } catch (Exception e) {
+            rollback(conn);
+            throw e;
+        }
     }
 
     private static void handleBorrowBook(RequestContext ctx, HttpExchange exchange) throws IOException {

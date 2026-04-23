@@ -3,6 +3,7 @@ import entities.Borrow;
 import entities.Card;
 import queries.*;
 import utils.DBInitializer;
+import utils.DatabaseType;
 import utils.DatabaseConnector;
 
 import java.sql.*;
@@ -24,16 +25,28 @@ public class LibraryManagementSystemImpl implements LibraryManagementSystem {
         }
 
         Connection conn = connector.getConn();
-        String sql = "insert into `book` (`category`, `title`, `press`, `publish_year`, `author`, `price`, `stock`) " +
-                "values (?, ?, ?, ?, ?, ?, ?)";
-        try (PreparedStatement stmt = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-            stmt.setString(1, book.getCategory());
-            stmt.setString(2, book.getTitle());
-            stmt.setString(3, book.getPress());
-            stmt.setInt(4, book.getPublishYear());
-            stmt.setString(5, book.getAuthor());
-            stmt.setDouble(6, book.getPrice());
-            stmt.setInt(7, book.getStock());
+        boolean reuseDenseId = shouldReuseDenseId();
+        String sql = reuseDenseId
+                ? "insert into `book` (`book_id`, `category`, `title`, `press`, `publish_year`, `author`, `price`, `stock`) values (?, ?, ?, ?, ?, ?, ?, ?)"
+                : "insert into `book` (`category`, `title`, `press`, `publish_year`, `author`, `price`, `stock`) values (?, ?, ?, ?, ?, ?, ?)";
+
+        try (PreparedStatement stmt = reuseDenseId
+                ? conn.prepareStatement(sql)
+                : conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            int paramIndex = 1;
+            int nextBookId = -1;
+            if (reuseDenseId) {
+                nextBookId = nextAvailableId(conn, "book", "book_id");
+                stmt.setInt(paramIndex++, nextBookId);
+            }
+
+            stmt.setString(paramIndex++, book.getCategory());
+            stmt.setString(paramIndex++, book.getTitle());
+            stmt.setString(paramIndex++, book.getPress());
+            stmt.setInt(paramIndex++, book.getPublishYear());
+            stmt.setString(paramIndex++, book.getAuthor());
+            stmt.setDouble(paramIndex++, book.getPrice());
+            stmt.setInt(paramIndex, book.getStock());
 
             int affected = stmt.executeUpdate();
             if (affected != 1) {
@@ -41,12 +54,16 @@ public class LibraryManagementSystemImpl implements LibraryManagementSystem {
                 return new ApiResult(false, "Failed to insert book");
             }
 
-            try (ResultSet rs = stmt.getGeneratedKeys()) {
-                if (rs.next()) {
-                    book.setBookId(rs.getInt(1));
-                } else {
-                    rollback(conn);
-                    return new ApiResult(false, "Failed to fetch generated book id");
+            if (reuseDenseId) {
+                book.setBookId(nextBookId);
+            } else {
+                try (ResultSet rs = stmt.getGeneratedKeys()) {
+                    if (rs.next()) {
+                        book.setBookId(rs.getInt(1));
+                    } else {
+                        rollback(conn);
+                        return new ApiResult(false, "Failed to fetch generated book id");
+                    }
                 }
             }
 
@@ -88,22 +105,35 @@ public class LibraryManagementSystemImpl implements LibraryManagementSystem {
         }
 
         Connection conn = connector.getConn();
-        String sql = "insert into `book` (`category`, `title`, `press`, `publish_year`, `author`, `price`, `stock`) " +
-                "values (?, ?, ?, ?, ?, ?, ?)";
-        try (PreparedStatement stmt = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+        boolean reuseDenseId = shouldReuseDenseId();
+        String sql = reuseDenseId
+                ? "insert into `book` (`book_id`, `category`, `title`, `press`, `publish_year`, `author`, `price`, `stock`) values (?, ?, ?, ?, ?, ?, ?, ?)"
+                : "insert into `book` (`category`, `title`, `press`, `publish_year`, `author`, `price`, `stock`) values (?, ?, ?, ?, ?, ?, ?)";
+
+        try (PreparedStatement stmt = reuseDenseId
+                ? conn.prepareStatement(sql)
+                : conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            List<Integer> allocatedIds = reuseDenseId ? nextAvailableIds(conn, "book", "book_id", books.size()) : null;
+            int idIndex = 0;
+
             for (Book book : books) {
                 if (book == null) {
                     rollback(conn);
                     return new ApiResult(false, "Book is null");
                 }
 
-                stmt.setString(1, book.getCategory());
-                stmt.setString(2, book.getTitle());
-                stmt.setString(3, book.getPress());
-                stmt.setInt(4, book.getPublishYear());
-                stmt.setString(5, book.getAuthor());
-                stmt.setDouble(6, book.getPrice());
-                stmt.setInt(7, book.getStock());
+                int paramIndex = 1;
+                if (reuseDenseId) {
+                    stmt.setInt(paramIndex++, allocatedIds.get(idIndex++));
+                }
+
+                stmt.setString(paramIndex++, book.getCategory());
+                stmt.setString(paramIndex++, book.getTitle());
+                stmt.setString(paramIndex++, book.getPress());
+                stmt.setInt(paramIndex++, book.getPublishYear());
+                stmt.setString(paramIndex++, book.getAuthor());
+                stmt.setDouble(paramIndex++, book.getPrice());
+                stmt.setInt(paramIndex, book.getStock());
                 stmt.addBatch();
             }
 
@@ -115,17 +145,23 @@ public class LibraryManagementSystemImpl implements LibraryManagementSystem {
                 }
             }
 
-            int idx = 0;
-            try (ResultSet rs = stmt.getGeneratedKeys()) {
-                while (rs.next() && idx < books.size()) {
-                    books.get(idx).setBookId(rs.getInt(1));
-                    idx++;
+            if (reuseDenseId) {
+                for (int i = 0; i < books.size(); i++) {
+                    books.get(i).setBookId(allocatedIds.get(i));
                 }
-            }
+            } else {
+                int idx = 0;
+                try (ResultSet rs = stmt.getGeneratedKeys()) {
+                    while (rs.next() && idx < books.size()) {
+                        books.get(idx).setBookId(rs.getInt(1));
+                        idx++;
+                    }
+                }
 
-            if (idx != books.size()) {
-                rollback(conn);
-                return new ApiResult(false, "Failed to fetch generated ids for all books");
+                if (idx != books.size()) {
+                    rollback(conn);
+                    return new ApiResult(false, "Failed to fetch generated ids for all books");
+                }
             }
 
             commit(conn);
@@ -444,11 +480,24 @@ public class LibraryManagementSystemImpl implements LibraryManagementSystem {
         }
 
         Connection conn = connector.getConn();
-        String sql = "insert into `card` (`name`, `department`, `type`) values (?, ?, ?)";
-        try (PreparedStatement stmt = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-            stmt.setString(1, card.getName());
-            stmt.setString(2, card.getDepartment());
-            stmt.setString(3, card.getType().getStr());
+        boolean reuseDenseId = shouldReuseDenseId();
+        String sql = reuseDenseId
+                ? "insert into `card` (`card_id`, `name`, `department`, `type`) values (?, ?, ?, ?)"
+                : "insert into `card` (`name`, `department`, `type`) values (?, ?, ?)";
+
+        try (PreparedStatement stmt = reuseDenseId
+                ? conn.prepareStatement(sql)
+                : conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            int paramIndex = 1;
+            int nextCardId = -1;
+            if (reuseDenseId) {
+                nextCardId = nextAvailableId(conn, "card", "card_id");
+                stmt.setInt(paramIndex++, nextCardId);
+            }
+
+            stmt.setString(paramIndex++, card.getName());
+            stmt.setString(paramIndex++, card.getDepartment());
+            stmt.setString(paramIndex, card.getType().getStr());
 
             int affected = stmt.executeUpdate();
             if (affected != 1) {
@@ -456,12 +505,16 @@ public class LibraryManagementSystemImpl implements LibraryManagementSystem {
                 return new ApiResult(false, "Failed to insert card");
             }
 
-            try (ResultSet rs = stmt.getGeneratedKeys()) {
-                if (rs.next()) {
-                    card.setCardId(rs.getInt(1));
-                } else {
-                    rollback(conn);
-                    return new ApiResult(false, "Failed to fetch generated card id");
+            if (reuseDenseId) {
+                card.setCardId(nextCardId);
+            } else {
+                try (ResultSet rs = stmt.getGeneratedKeys()) {
+                    if (rs.next()) {
+                        card.setCardId(rs.getInt(1));
+                    } else {
+                        rollback(conn);
+                        return new ApiResult(false, "Failed to fetch generated card id");
+                    }
                 }
             }
 
@@ -548,6 +601,67 @@ public class LibraryManagementSystemImpl implements LibraryManagementSystem {
             return new ApiResult(false, e.getMessage());
         }
         return new ApiResult(true, null);
+    }
+
+    private boolean shouldReuseDenseId() {
+        return connector.getConf().getType() == DatabaseType.MYSQL;
+    }
+
+    private int nextAvailableId(Connection conn, String table, String idColumn) throws SQLException {
+        List<Integer> ids = nextAvailableIds(conn, table, idColumn, 1);
+        if (ids.isEmpty()) {
+            throw new SQLException("Failed to allocate next id for " + table);
+        }
+        return ids.get(0);
+    }
+
+    private List<Integer> nextAvailableIds(Connection conn, String table, String idColumn, int count) throws SQLException {
+        List<Integer> allocated = new ArrayList<>();
+        if (count <= 0) {
+            return allocated;
+        }
+
+        long maxId = 0;
+        long rowCount = 0;
+        String statsSql = "select ifnull(max(`" + idColumn + "`), 0) as `max_id`, count(*) as `cnt` from `" + table + "`";
+        try (PreparedStatement stmt = conn.prepareStatement(statsSql);
+             ResultSet rs = stmt.executeQuery()) {
+            if (rs.next()) {
+                maxId = rs.getLong("max_id");
+                rowCount = rs.getLong("cnt");
+            }
+        }
+
+        if (maxId == rowCount) {
+            int start = (int) maxId + 1;
+            for (int i = 0; i < count; i++) {
+                allocated.add(start + i);
+            }
+            return allocated;
+        }
+
+        int expected = 1;
+        String idSql = "select `" + idColumn + "` from `" + table + "` order by `" + idColumn + "` asc";
+        try (PreparedStatement stmt = conn.prepareStatement(idSql);
+             ResultSet rs = stmt.executeQuery()) {
+            while (rs.next() && allocated.size() < count) {
+                int current = rs.getInt(1);
+                while (expected < current && allocated.size() < count) {
+                    allocated.add(expected);
+                    expected++;
+                }
+                if (current >= expected) {
+                    expected = current + 1;
+                }
+            }
+        }
+
+        while (allocated.size() < count) {
+            allocated.add(expected);
+            expected++;
+        }
+
+        return allocated;
     }
 
     private void rollback(Connection conn) {

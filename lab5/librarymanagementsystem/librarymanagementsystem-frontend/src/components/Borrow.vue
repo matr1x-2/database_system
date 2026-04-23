@@ -3,7 +3,7 @@
     <section class="hero page-card">
       <div>
         <h2>借还与记录</h2>
-        <p>输入借书证 ID 查询历史，支持直接发起借书和还书操作。</p>
+        <p>支持按借书证查询或查看全部历史，并可直接发起借书和还书操作。</p>
       </div>
       <el-button @click="loadHistory">刷新记录</el-button>
     </section>
@@ -20,6 +20,7 @@
           <el-button type="primary" @click="borrowBook">借书</el-button>
           <el-button type="warning" @click="returnBook">还书</el-button>
           <el-button @click="loadHistory">查询历史</el-button>
+          <el-button @click="loadAllHistory">查询全部</el-button>
         </el-form-item>
       </el-form>
 
@@ -67,7 +68,7 @@ export default {
     return {
       Search,
       loading: false,
-      cardId: 1,
+      cardId: null,
       bookId: 1,
       rows: [],
       searchText: '',
@@ -99,20 +100,23 @@ export default {
       return error?.message || '请求失败'
     },
     async loadHistory() {
-      if (!this.cardId || this.cardId <= 0) {
-        ElMessage.warning('请先输入有效借书证ID')
-        return
-      }
-
       this.loading = true
       try {
-        const { data } = await axios.get('/borrow', { params: { cardID: this.cardId } })
+        const params = {}
+        if (this.cardId && this.cardId > 0) {
+          params.cardID = this.cardId
+        }
+        const { data } = await axios.get('/borrow', { params })
         this.rows = Array.isArray(data) ? data : []
       } catch (error) {
         ElMessage.error(this.extractError(error))
       } finally {
         this.loading = false
       }
+    },
+    async loadAllHistory() {
+      this.cardId = null
+      await this.loadHistory()
     },
     async borrowBook() {
       if (!this.cardId || !this.bookId || this.cardId <= 0 || this.bookId <= 0) {
@@ -149,7 +153,20 @@ export default {
       }
     },
   },
+  watch: {
+    cardId(value) {
+      if (value && value > 0) {
+        localStorage.setItem('borrow:lastCardId', String(value))
+      } else {
+        localStorage.removeItem('borrow:lastCardId')
+      }
+    },
+  },
   mounted() {
+    const savedCardId = Number(localStorage.getItem('borrow:lastCardId'))
+    if (Number.isInteger(savedCardId) && savedCardId > 0) {
+      this.cardId = savedCardId
+    }
     this.loadHistory()
   },
 }
