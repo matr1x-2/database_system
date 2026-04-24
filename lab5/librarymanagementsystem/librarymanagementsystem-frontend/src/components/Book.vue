@@ -11,6 +11,23 @@
             </div>
         </section>
 
+        <section class="import-panel page-card">
+            <el-form :inline="true" label-width="96px" class="import-form">
+                <el-form-item label="导入文件路径">
+                    <el-input
+                        v-model="importPath"
+                        placeholder=" "
+                        clearable
+                        style="width: 460px"
+                    />
+                </el-form-item>
+                <el-form-item>
+                    <el-button type="success" @click="submitImport">批量导入</el-button>
+                </el-form-item>
+            </el-form>
+            <p class="hint">支持 CSV / TSV / | 分隔文件，每行字段顺序：category, title, press, publishYear, author, price, stock（可带首列 id）。</p>
+        </section>
+
         <section class="filters page-card">
             <el-form :inline="true" label-width="72px" class="filter-form">
                 <el-form-item label="关键词">
@@ -180,6 +197,7 @@ export default {
             editVisible: false,
             stockVisible: false,
             deleteVisible: false,
+            importPath: '',
             createForm: defaultBookForm(),
             editForm: defaultBookForm(),
             stockForm: {
@@ -315,6 +333,22 @@ export default {
             this.deleteTarget = row
             this.deleteVisible = true
         },
+        async submitImport() {
+            const path = (this.importPath || '').trim()
+            if (!path) {
+                ElMessage.warning('请输入导入文件路径')
+                return
+            }
+
+            try {
+                const { data } = await axios.post('/book/import', { path })
+                const imported = data?.imported ?? 0
+                ElMessage.success(`批量导入成功，共导入 ${imported} 本图书`)
+                this.fetchBooks()
+            } catch (error) {
+                ElMessage.error(this.extractError(error))
+            }
+        },
         async submitDelete() {
             if (!this.deleteTarget) return
             try {
@@ -340,6 +374,7 @@ export default {
 }
 
 .hero,
+.import-panel,
 .filters,
 .table-panel {
     margin-bottom: 14px;
@@ -371,6 +406,16 @@ export default {
 
 .filters {
     padding: 14px;
+}
+
+.import-panel {
+    padding: 14px;
+}
+
+.import-form {
+    display: flex;
+    flex-wrap: wrap;
+    row-gap: 8px;
 }
 
 .filter-form {

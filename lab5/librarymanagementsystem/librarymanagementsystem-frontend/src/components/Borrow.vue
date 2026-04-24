@@ -24,6 +24,7 @@
         </el-form-item>
       </el-form>
 
+<!--
       <el-form :inline="true" class="search-row">
         <el-form-item label="搜索">
           <el-input
@@ -35,6 +36,7 @@
           />
         </el-form-item>
       </el-form>
+-->
     </section>
 
     <section class="table-wrap page-card">

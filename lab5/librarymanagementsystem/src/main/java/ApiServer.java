@@ -24,6 +24,9 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -53,6 +56,7 @@ public class ApiServer {
             server.createContext("/health", exchange -> handleHealth(exchange));
             server.createContext("/book", exchange -> dispatch(conf, exchange, ApiServer::handleBook));
             server.createContext("/book/stock", exchange -> dispatch(conf, exchange, ApiServer::handleBookStock));
+            server.createContext("/book/import", exchange -> dispatch(conf, exchange, ApiServer::handleBookImport));
             server.createContext("/card", exchange -> dispatch(conf, exchange, ApiServer::handleCard));
             server.createContext("/borrow", exchange -> dispatch(conf, exchange, ApiServer::handleBorrow));
             server.createContext("/borrow/return", exchange -> dispatch(conf, exchange, ApiServer::handleBorrowReturn));
@@ -122,8 +126,9 @@ public class ApiServer {
                 "GET /health",
                 "GET/POST/PUT/DELETE /book",
                 "POST /book/stock",
+                "POST /book/import",
                 "GET/POST/PUT/DELETE /card",
-            "GET /borrow (cardID optional), POST /borrow",
+                "GET /borrow (cardID optional), POST /borrow",
                 "PUT/POST /borrow/return",
                 "POST /reset"
         });
@@ -214,6 +219,36 @@ public class ApiServer {
 
     private static void handleCreateBook(RequestContext ctx, HttpExchange exchange) throws IOException {
         JsonObject body = parseBody(exchange);
+
+        // Compatibility fallback: if client accidentally posts import payload to /book,
+        // still treat it as file-path batch import instead of returning "category is required".
+        String importPath = firstPresentString(body, "path", "filePath", "u", "U");
+        if (importPath != null && !importPath.trim().isEmpty()) {
+            try {
+                List<Book> books = parseBooksFromFile(importPath.trim());
+                if (books.isEmpty()) {
+                    throw new IllegalArgumentException("No valid book records found in file");
+                }
+
+                ApiResult importResult = ctx.library.storeBook(books);
+                if (!importResult.ok) {
+                    sendError(exchange, 400, importResult.message);
+                    return;
+                }
+
+                Map<String, Object> response = new LinkedHashMap<>();
+                response.put("ok", true);
+                response.put("imported", books.size());
+                sendJson(exchange, 200, response);
+                return;
+            } catch (Exception e) {
+                if (e instanceof IllegalArgumentException) {
+                    throw (IllegalArgumentException) e;
+                }
+                throw new IOException(e);
+            }
+        }
+
         String category = requiredString(body, "category");
         String title = requiredString(body, "title");
         String press = requiredString(body, "press");
@@ -306,6 +341,35 @@ public class ApiServer {
         }
 
         sendJson(exchange, 200, successMessage("Stock updated"));
+    }
+
+    private static void handleBookImport(RequestContext ctx, HttpExchange exchange) throws Exception {
+        if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+            sendMethodNotAllowed(exchange);
+            return;
+        }
+
+        JsonObject body = parseBody(exchange);
+        String pathText = firstPresentString(body, "path", "filePath", "u", "U");
+        if (pathText == null || pathText.trim().isEmpty()) {
+            throw new IllegalArgumentException("path is required");
+        }
+
+        List<Book> books = parseBooksFromFile(pathText.trim());
+        if (books.isEmpty()) {
+            throw new IllegalArgumentException("No valid book records found in file");
+        }
+
+        ApiResult result = ctx.library.storeBook(books);
+        if (!result.ok) {
+            sendError(exchange, 400, result.message);
+            return;
+        }
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("ok", true);
+        response.put("imported", books.size());
+        sendJson(exchange, 200, response);
     }
 
     private static void handleCard(RequestContext ctx, HttpExchange exchange) throws Exception {
@@ -690,6 +754,16 @@ public class ApiServer {
         return null;
     }
 
+    private static String firstPresentString(JsonObject body, String... keys) {
+        for (String key : keys) {
+            String value = optionalString(body, key);
+            if (value != null) {
+                return value;
+            }
+        }
+        return null;
+    }
+
     private static Integer optionalInt(JsonObject body, String key) {
         try {
             if (body.has(key) && !body.get(key).isJsonNull()) {
@@ -778,6 +852,124 @@ public class ApiServer {
     private static void setIfPresent(String value, java.util.function.Consumer<String> setter) {
         if (value != null && !value.trim().isEmpty()) {
             setter.accept(value.trim());
+        }
+    }
+
+    private static List<Book> parseBooksFromFile(String pathText) throws IOException {
+        Path filePath = Paths.get(pathText);
+        if (!Files.exists(filePath) || !Files.isRegularFile(filePath)) {
+            throw new IllegalArgumentException("File does not exist: " + pathText);
+        }
+
+        List<String> lines = Files.readAllLines(filePath, StandardCharsets.UTF_8);
+        List<Book> books = new ArrayList<>();
+        int lineNo = 0;
+        for (String rawLine : lines) {
+            lineNo++;
+            if (rawLine == null) {
+                continue;
+            }
+            String line = rawLine.trim();
+            if (line.isEmpty() || line.startsWith("#")) {
+                continue;
+            }
+
+            List<String> cols = splitBookLine(line);
+            if (cols.size() == 8) {
+                cols = cols.subList(1, 8);
+            }
+
+            if (cols.size() != 7) {
+                if (lineNo == 1 && looksLikeHeader(cols)) {
+                    continue;
+                }
+                throw new IllegalArgumentException("Invalid column count at line " + lineNo + ": expected 7 or 8");
+            }
+
+            if (lineNo == 1 && looksLikeHeader(cols)) {
+                continue;
+            }
+
+            Book book = new Book();
+            book.setCategory(cols.get(0).trim());
+            book.setTitle(cols.get(1).trim());
+            book.setPress(cols.get(2).trim());
+            book.setPublishYear(parseIntStrict(cols.get(3), "publishYear", lineNo));
+            book.setAuthor(cols.get(4).trim());
+            book.setPrice(parseDoubleStrict(cols.get(5), "price", lineNo));
+            book.setStock(parseIntStrict(cols.get(6), "stock", lineNo));
+            books.add(book);
+        }
+
+        return books;
+    }
+
+    private static List<String> splitBookLine(String line) {
+        char delimiter = ',';
+        if (line.indexOf('\t') >= 0) {
+            delimiter = '\t';
+        } else if (line.indexOf('|') >= 0) {
+            delimiter = '|';
+        } else if (line.indexOf(';') >= 0) {
+            delimiter = ';';
+        }
+
+        // Support plain whitespace-delimited files:
+        // category title press publishYear author price stock
+        if (delimiter == ',' && line.indexOf(',') < 0) {
+            String[] parts = line.trim().split("\\s+");
+            List<String> colsBySpace = new ArrayList<>();
+            for (String p : parts) {
+                if (p != null && !p.isEmpty()) {
+                    colsBySpace.add(p.trim());
+                }
+            }
+            if (colsBySpace.size() >= 7) {
+                return colsBySpace;
+            }
+        }
+
+        List<String> cols = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean inQuotes = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '"') {
+                inQuotes = !inQuotes;
+                continue;
+            }
+            if (c == delimiter && !inQuotes) {
+                cols.add(current.toString().trim());
+                current.setLength(0);
+            } else {
+                current.append(c);
+            }
+        }
+        cols.add(current.toString().trim());
+        return cols;
+    }
+
+    private static boolean looksLikeHeader(List<String> cols) {
+        if (cols.isEmpty()) {
+            return false;
+        }
+        String first = cols.get(0).trim().toLowerCase();
+        return "category".equals(first) || "分类".equals(first) || "book_id".equals(first) || "id".equals(first);
+    }
+
+    private static int parseIntStrict(String value, String field, int lineNo) {
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Invalid " + field + " at line " + lineNo + ": " + value);
+        }
+    }
+
+    private static double parseDoubleStrict(String value, String field, int lineNo) {
+        try {
+            return Double.parseDouble(value.trim());
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Invalid " + field + " at line " + lineNo + ": " + value);
         }
     }
 

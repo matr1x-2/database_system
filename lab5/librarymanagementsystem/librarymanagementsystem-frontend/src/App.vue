@@ -7,7 +7,7 @@
           <img src="./components/icons/logo.png" alt="logo" class="logo" />
           <div>
             <h1>图书管理系统</h1>
-            <p>Database System Lab Bonus Frontend</p>
+            <p>Database System Lab 5</p>
           </div>
         </div>
         <el-tag type="info" effect="light">API: http://localhost:8000</el-tag>
